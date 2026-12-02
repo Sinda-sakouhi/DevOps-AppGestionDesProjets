@@ -68,7 +68,7 @@ pipeline {
                     --health-retries=20 \
                     mysql:8.0
 
-                    for i in $(seq 1 30); do
+                    for i in $(seq 1 60); do
                         STATUS=$(docker inspect --format='{{.State.Health.Status}}' mysql)
 
                         if [ "$STATUS" = "healthy" ]; then
