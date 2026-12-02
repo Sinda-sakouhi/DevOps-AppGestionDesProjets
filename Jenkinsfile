@@ -114,21 +114,32 @@ pipeline {
         }
 
         stage('Verification') {
-            steps {
-                sh '''
-                    sleep 20
+    steps {
+        sh '''
+            echo "Attente du démarrage du Backend..."
+            sleep 30
 
-                    echo "===== CONTENEURS DOCKER ====="
-                    docker ps
+            echo "===== CONTENEURS DOCKER ====="
+            docker ps
 
-                    echo "===== LOGS MYSQL ====="
-                    docker logs mysql
+            echo "===== VERIFICATION MYSQL ====="
+            docker inspect --format='{{.State.Health.Status}}' mysql
 
-                    echo "===== LOGS BACKEND ====="
-                    docker logs backend-app
-                '''
+            echo "===== VERIFICATION BACKEND ====="
+            docker inspect --format='{{.State.Status}}' backend-app
+
+            if [ "$(docker inspect --format='{{.State.Running}}' backend-app)" != "true" ]; then
+                echo "ERREUR : Backend arrêté"
+                docker logs backend-app
+                exit 1
+            fi
+
+            echo "===== LOGS BACKEND ====="
+            docker logs backend-app
+
+            echo "DEPLOIEMENT TERMINE !"
+        '''
             }
         }
     }
-}
-
+}        
