@@ -4,6 +4,7 @@ pipeline {
 
     stages {
 
+        // 1. CHECKOUT GIT
         stage('Checkout Git') {
             steps {
                 git branch: 'main',
@@ -12,6 +13,7 @@ pipeline {
             }
         }
 
+        // 2. BUILD MAVEN
         stage('Build Maven') {
             steps {
                 dir('backend/backend') {
@@ -21,6 +23,7 @@ pipeline {
             }
         }
 
+        // 3. TEST
         stage('Test') {
             steps {
                 dir('backend/backend') {
@@ -29,20 +32,27 @@ pipeline {
             }
         }
 
+        // 4. SONARQUBE
         stage('SonarQube') {
             steps {
                 dir('backend/backend') {
                     withSonarQubeEnv('SonarQube') {
-                        sh '''
-                            ./mvnw -B -U \
-                            org.sonarsource.scanner.maven:sonar-maven-plugin:3.11.0.3922:sonar \
-                            -Dsonar.token="$SONAR_AUTH_TOKEN"
-                        '''
+                        withCredentials([string(
+                            credentialsId: 'sonarqube-token',
+                            variable: 'SONAR_TOKEN'
+                        )]) {
+                            sh '''
+                                ./mvnw -B -U \
+                                org.sonarsource.scanner.maven:sonar-maven-plugin:3.11.0.3922:sonar \
+                                -Dsonar.token="$SONAR_TOKEN"
+                            '''
+                        }
                     }
                 }
             }
         }
 
+        // 5. QUALITY GATE
         stage('Quality Gate') {
             steps {
                 timeout(time: 5, unit: 'MINUTES') {
@@ -51,6 +61,7 @@ pipeline {
             }
         }
 
+        // 6. PACKAGE
         stage('Package') {
             steps {
                 dir('backend/backend') {
@@ -59,6 +70,7 @@ pipeline {
             }
         }
 
+        // 7. DOCKER BUILD
         stage('Docker Build') {
             steps {
                 sh '''
@@ -71,6 +83,7 @@ pipeline {
             }
         }
 
+        // 8. DOCKER PUSH
         stage('Docker Push') {
             steps {
                 withCredentials([usernamePassword(
@@ -88,46 +101,57 @@ pipeline {
             }
         }
 
+        // 9. DEPLOY MYSQL
         stage('Deploy MySQL') {
             steps {
                 sh '''
                     docker network inspect app-network >/dev/null 2>&1 ||
                     docker network create app-network
 
-                    if ! docker container inspect mysql >/dev/null 2>&1; then
+                    if docker container inspect mysql >/dev/null 2>&1; then
+                        echo "MySQL existe déjà : conservation du conteneur et de ses données"
+
+                        docker start mysql || true
+                        docker network connect app-network mysql 2>/dev/null || true
+                    else
+                        echo "Création du conteneur MySQL"
+
                         docker volume create mysql-data
 
                         docker run -d \
                         --name mysql \
                         --network app-network \
+                        -v mysql-data:/var/lib/mysql \
                         -e MYSQL_ROOT_PASSWORD=root \
                         -e MYSQL_DATABASE=test_db \
-                        -v mysql-data:/var/lib/mysql \
                         --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -proot --silent" \
                         --health-interval=5s \
                         --health-timeout=3s \
                         --health-retries=20 \
                         mysql:8.0
-                    else
-                        docker start mysql 2>/dev/null || true
-                        docker network connect app-network mysql 2>/dev/null || true
                     fi
 
+                    echo "Attente du démarrage de MySQL..."
+
                     for i in $(seq 1 60); do
-                        if docker exec mysql mysqladmin ping \
-                            -h 127.0.0.1 -uroot -proot --silent; then
+                        STATUS=$(docker inspect --format='{{.State.Health.Status}}' mysql 2>/dev/null || echo "unknown")
+
+                        if [ "$STATUS" = "healthy" ]; then
                             echo "MySQL est prêt !"
                             exit 0
                         fi
+
                         sleep 5
                     done
 
+                    echo "ERREUR : MySQL n'est pas prêt"
                     docker logs mysql
                     exit 1
                 '''
             }
         }
 
+        // 10. DEPLOY BACKEND
         stage('Deploy Backend') {
             steps {
                 withCredentials([usernamePassword(
@@ -145,8 +169,8 @@ pipeline {
 
                         docker run -d \
                         --name backend-app \
-                        --restart unless-stopped \
                         --network app-network \
+                        --restart unless-stopped \
                         -p 8081:8080 \
                         -e SPRING_DATASOURCE_URL="jdbc:mysql://mysql:3306/test_db?createDatabaseIfNotExist=true" \
                         -e SPRING_DATASOURCE_USERNAME=root \
@@ -157,6 +181,7 @@ pipeline {
             }
         }
 
+        // 11. VERIFICATION
         stage('Verification') {
             steps {
                 sh '''
@@ -177,6 +202,9 @@ pipeline {
                         exit 1
                     fi
 
+                    echo "Backend en cours d'exécution"
+
+                    echo "===== LOGS BACKEND ====="
                     docker logs backend-app
 
                     echo "DEPLOIEMENT TERMINE !"
