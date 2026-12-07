@@ -1,3 +1,4 @@
+
 pipeline {
     agent any
 
@@ -15,7 +16,45 @@ pipeline {
             steps {
                 dir('backend/backend') {
                     sh 'chmod +x mvnw'
-                    sh './mvnw clean package -DskipTests'
+                    sh './mvnw -B clean compile -DskipTests'
+                }
+            }
+        }
+
+        stage('Test') {
+            steps {
+                dir('backend/backend') {
+                    sh './mvnw -B test'
+                }
+            }
+        }
+
+        stage('SonarQube') {
+            steps {
+                dir('backend/backend') {
+                    withSonarQubeEnv('SonarQube') {
+                        sh '''
+                            ./mvnw -B -U \
+                            org.sonarsource.scanner.maven:sonar-maven-plugin:3.11.0.3922:sonar \
+                            -Dsonar.token="$SONAR_AUTH_TOKEN"
+                        '''
+                    }
+                }
+            }
+        }
+
+        stage('Quality Gate') {
+            steps {
+                timeout(time: 5, unit: 'MINUTES') {
+                    waitForQualityGate abortPipeline: true
+                }
+            }
+        }
+
+        stage('Package') {
+            steps {
+                dir('backend/backend') {
+                    sh './mvnw -B package -DskipTests'
                 }
             }
         }
@@ -55,27 +94,31 @@ pipeline {
                     docker network inspect app-network >/dev/null 2>&1 ||
                     docker network create app-network
 
-                    docker rm -f mysql || true
+                    if ! docker container inspect mysql >/dev/null 2>&1; then
+                        docker volume create mysql-data
 
-                    docker run -d \
-                    --name mysql \
-                    --network app-network \
-                    -e MYSQL_ROOT_PASSWORD=root \
-                    -e MYSQL_DATABASE=test_db \
-                    --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -proot --silent" \
-                    --health-interval=5s \
-                    --health-timeout=3s \
-                    --health-retries=20 \
-                    mysql:8.0
+                        docker run -d \
+                        --name mysql \
+                        --network app-network \
+                        -e MYSQL_ROOT_PASSWORD=root \
+                        -e MYSQL_DATABASE=test_db \
+                        -v mysql-data:/var/lib/mysql \
+                        --health-cmd="mysqladmin ping -h 127.0.0.1 -uroot -proot --silent" \
+                        --health-interval=5s \
+                        --health-timeout=3s \
+                        --health-retries=20 \
+                        mysql:8.0
+                    else
+                        docker start mysql 2>/dev/null || true
+                        docker network connect app-network mysql 2>/dev/null || true
+                    fi
 
                     for i in $(seq 1 60); do
-                        STATUS=$(docker inspect --format='{{.State.Health.Status}}' mysql)
-
-                        if [ "$STATUS" = "healthy" ]; then
+                        if docker exec mysql mysqladmin ping \
+                            -h 127.0.0.1 -uroot -proot --silent; then
                             echo "MySQL est prêt !"
                             exit 0
                         fi
-
                         sleep 5
                     done
 
@@ -102,6 +145,7 @@ pipeline {
 
                         docker run -d \
                         --name backend-app \
+                        --restart unless-stopped \
                         --network app-network \
                         -p 8081:8080 \
                         -e SPRING_DATASOURCE_URL="jdbc:mysql://mysql:3306/test_db?createDatabaseIfNotExist=true" \
@@ -114,32 +158,31 @@ pipeline {
         }
 
         stage('Verification') {
-    steps {
-        sh '''
-            echo "Attente du démarrage du Backend..."
-            sleep 30
+            steps {
+                sh '''
+                    echo "Attente du démarrage du Backend..."
+                    sleep 30
 
-            echo "===== CONTENEURS DOCKER ====="
-            docker ps
+                    echo "===== CONTENEURS DOCKER ====="
+                    docker ps
 
-            echo "===== VERIFICATION MYSQL ====="
-            docker inspect --format='{{.State.Health.Status}}' mysql
+                    echo "===== VERIFICATION MYSQL ====="
+                    docker exec mysql mysqladmin ping -h 127.0.0.1 -uroot -proot
 
-            echo "===== VERIFICATION BACKEND ====="
-            docker inspect --format='{{.State.Status}}' backend-app
+                    echo "===== VERIFICATION BACKEND ====="
 
-            if [ "$(docker inspect --format='{{.State.Running}}' backend-app)" != "true" ]; then
-                echo "ERREUR : Backend arrêté"
-                docker logs backend-app
-                exit 1
-            fi
+                    if [ "$(docker inspect --format='{{.State.Running}}' backend-app)" != "true" ]; then
+                        echo "ERREUR : Backend arrêté"
+                        docker logs backend-app
+                        exit 1
+                    fi
 
-            echo "===== LOGS BACKEND ====="
-            docker logs backend-app
+                    docker logs backend-app
 
-            echo "DEPLOIEMENT TERMINE !"
-        '''
+                    echo "DEPLOIEMENT TERMINE !"
+                '''
             }
         }
     }
-}        
+}
+
