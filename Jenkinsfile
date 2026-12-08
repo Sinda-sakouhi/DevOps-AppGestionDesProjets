@@ -27,8 +27,12 @@ pipeline {
         stage('Test') {
             steps {
                 dir('backend/backend') {
-                    sh './mvnw -B test'
+                    sh './mvnw -B clean verify'
                 }
+                recordCoverage tools: [[
+                    parser: 'JACOCO',
+                    pattern: 'backend/backend/target/site/jacoco/jacoco.xml'
+                ]]    
             }
         }
 
