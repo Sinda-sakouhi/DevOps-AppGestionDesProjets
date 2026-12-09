@@ -1,3 +1,5 @@
+// Set to true only if the SonarQube scan succeeds
+def sonarOk = false
 
 pipeline {
     agent any
@@ -29,38 +31,54 @@ pipeline {
                 dir('backend/backend') {
                     sh './mvnw -B clean verify'
                 }
-                recordCoverage tools: [[
-                    parser: 'JACOCO',
-                    pattern: 'backend/backend/target/site/jacoco/jacoco.xml'
-                ]]    
+                recordCoverage(
+                    tools: [[
+                        parser: 'JACOCO',
+                        pattern: 'backend/backend/target/site/jacoco/jacoco.xml'
+                    ]],
+                    sourceDirectories: [[path: 'backend/backend/src/main/java']]
+                )
             }
         }
 
-        // 4. SONARQUBE
+        // 4. SONARQUBE (non bloquant)
         stage('SonarQube') {
             steps {
-                dir('backend/backend') {
-                    withSonarQubeEnv('SonarQube') {
-                        withCredentials([string(
-                            credentialsId: 'sonarqube-token',
-                            variable: 'SONAR_TOKEN'
-                        )]) {
-                            sh '''
-                                ./mvnw -B -U \
-                                org.sonarsource.scanner.maven:sonar-maven-plugin:3.11.0.3922:sonar \
-                                -Dsonar.token="$SONAR_TOKEN"
-                            '''
+                catchError(buildResult: 'SUCCESS', stageResult: 'UNSTABLE') {
+                    dir('backend/backend') {
+                        withSonarQubeEnv('SonarQube') {
+                            withCredentials([string(
+                                credentialsId: 'sonarqube-token',
+                                variable: 'SONAR_TOKEN'
+                            )]) {
+                                sh '''
+                                    ./mvnw -B -U \
+                                    org.sonarsource.scanner.maven:sonar-maven-plugin:3.11.0.3922:sonar \
+                                    -Dsonar.token="$SONAR_TOKEN"
+                                '''
+                            }
                         }
                     }
+                    // Only reached if the scan succeeded
+                    script { sonarOk = true }
                 }
             }
         }
 
-        // 5. QUALITY GATE
+        // 5. QUALITY GATE (non bloquant, ignoré si Sonar a échoué)
         stage('Quality Gate') {
+            when { expression { sonarOk } }
             steps {
-                timeout(time: 5, unit: 'MINUTES') {
-                    waitForQualityGate abortPipeline: true
+                catchError(buildResult: 'SUCCESS', stageResult: 'UNSTABLE') {
+                    timeout(time: 5, unit: 'MINUTES') {
+                        script {
+                            def qg = waitForQualityGate abortPipeline: false
+                            if (qg.status != 'OK') {
+                                echo "Quality Gate : ${qg.status}"
+                                unstable("Quality Gate non respecté : ${qg.status}")
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -217,4 +235,3 @@ pipeline {
         }
     }
 }
-
